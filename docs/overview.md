@@ -25,7 +25,7 @@ A sync needs a source and a destination. This example loads two addresses into P
 kind: source
 spec:
   name: ipwho
-  path: lavrox/ipwho
+  path: ipwho/ipwho
   registry: cloudquery
   version: "v1.0.0"
   tables: ["ipwho_ips"]

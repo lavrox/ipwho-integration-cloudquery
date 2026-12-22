@@ -7,6 +7,6 @@ var (
 	Kind = "source"
 	// Team is the CloudQuery Hub team that will own the plugin. It must match the
 	// team created on the Hub before publishing.
-	Team    = "lavrox"
+	Team    = "ipwho"
 	Version = "development"
 )

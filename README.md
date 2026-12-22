@@ -15,7 +15,7 @@ A sync needs a source and a destination:
 kind: source
 spec:
   name: ipwho
-  path: lavrox/ipwho
+  path: ipwho/ipwho
   registry: cloudquery
   version: "v1.0.0"
   tables: ["ipwho_ips"]
@@ -72,7 +72,7 @@ cloudquery sync test/config.yml
 
 Publishing needs a CloudQuery account and a team on the Hub, and is done by a maintainer. The steps, from the [Hub publishing guide](https://www.cloudquery.io/docs/cli/integrations/creating-new-integration/publishing):
 
-1. Create the integration definition on the Hub (kind `source`, name `ipwho`, team matching `Team` in `plugin/plugin.go`).
+1. Create the integration definition on the Hub (kind `source`, name `ipwho`, team `ipwho`, matching `Team` in `plugin/plugin.go`).
 2. `git tag v1.0.0 && git push origin v1.0.0`
 3. `go run main.go package --docs-dir docs -m 'feat: initial release' v1.0.0 .`
 4. `cloudquery login`, then `cloudquery plugin publish` (a draft, mutable version).
