@@ -1,0 +1,22 @@
+kind: source
+spec:
+  name: ipwho
+  path: ./ipwho-integration-cloudquery
+  registry: local
+  version: v0.0.0
+  tables: ["*"]
+  destinations: [file]
+  spec:
+    ips:
+      - 76.102.11.203
+    api_key: "${IPWHO_API_KEY}"
+---
+kind: destination
+spec:
+  name: file
+  path: cloudquery/file
+  registry: cloudquery
+  version: "v5.5.5"   # check the Hub for the latest version
+  spec:
+    path: "{{TABLE}}/{{UUID}}.{{FORMAT}}"
+    format: json
