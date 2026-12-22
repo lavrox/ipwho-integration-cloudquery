@@ -1,0 +1,8 @@
+/ipwho-integration-cloudquery
+/ipwho
+/dist/
+*.test
+coverage.out
+.env
+/ipwho_ips/
+/out/
