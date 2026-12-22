@@ -1,7 +1,7 @@
 .PHONY: build test lint gen-docs package
 
 build:
-	go build ./...
+	go build -o ipwho-integration-cloudquery .
 
 test:
 	go test -race -timeout 3m ./...

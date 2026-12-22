@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -31,6 +32,10 @@ type Client struct {
 }
 
 func (c *Client) Logger() *zerolog.Logger { return &c.logger }
+
+// String and GoString keep the API key out of anything that prints the client.
+func (c *Client) String() string   { return "ipwho source client" }
+func (c *Client) GoString() string { return c.String() }
 
 func (c *Client) Sync(ctx context.Context, options plugin.SyncOptions, res chan<- message.SyncMessage) error {
 	tt, err := c.tables.FilterDfs(options.Tables, options.SkipTables, options.SkipDependentTables)
@@ -65,7 +70,9 @@ func Configure(_ context.Context, logger zerolog.Logger, specBytes []byte, opts 
 	}
 
 	var config client.Spec
-	if err := json.Unmarshal(specBytes, &config); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(specBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&config); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal spec: %w", err)
 	}
 	config.SetDefaults()

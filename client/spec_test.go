@@ -29,6 +29,7 @@ func TestValidateErrors(t *testing.T) {
 		"cidr":           {IPs: []string{"10.0.0.0/8"}, APIKey: "k"},
 		"no key":         {IPs: []string{"1.1.1.1"}},
 		"too concurrent": {IPs: []string{"1.1.1.1"}, APIKey: "k", Concurrency: 51},
+		"negative":       {IPs: []string{"1.1.1.1"}, APIKey: "k", Concurrency: -1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(APIKeyEnvVar, "")
@@ -38,6 +39,14 @@ func TestValidateErrors(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+func TestErrorsDoNotEchoTheEntry(t *testing.T) {
+	s := Spec{IPs: []string{"dummy-pasted-key-by-mistake"}, APIKey: "k"}
+	err := s.Validate()
+	if err == nil || strings.Contains(err.Error(), "dummy-pasted") {
+		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -57,7 +66,7 @@ func TestKeyFromEnvironment(t *testing.T) {
 }
 
 func TestSpecNeverPrintsKey(t *testing.T) {
-	s := Spec{IPs: []string{"1.1.1.1"}, APIKey: "sk.secret-value"}
+	s := Spec{IPs: []string{"1.1.1.1"}, APIKey: "dummy-secret-value"}
 	for _, out := range []string{fmt.Sprint(s), fmt.Sprintf("%v", s), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s), fmt.Sprintf("%v", &s)} {
 		if strings.Contains(out, "secret") {
 			t.Fatalf("key printed: %s", out)

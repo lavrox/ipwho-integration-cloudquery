@@ -9,6 +9,8 @@ A [CloudQuery](https://www.cloudquery.io) source plugin that takes a list of IP 
 
 ## Quick start
 
+A sync needs a source and a destination:
+
 ```yaml
 kind: source
 spec:
@@ -22,6 +24,15 @@ spec:
     ips:
       - 76.102.11.203
     api_key: "${IPWHO_API_KEY}"
+---
+kind: destination
+spec:
+  name: postgresql
+  path: cloudquery/postgresql
+  registry: cloudquery
+  version: "VERSION_FROM_THE_HUB"
+  spec:
+    connection_string: "${POSTGRESQL_CONNECTION_STRING}"
 ```
 
 ```bash
@@ -35,7 +46,7 @@ Full options and behaviour: [docs/overview.md](docs/overview.md).
 
 Synced: location (continent to city, postal code, coordinates, accuracy radius), time zone, flag, currency, and network (ASN number and organisation, ISP, organisation, domain).
 
-Not synced, by design: the API's security fields, the connection type, the user agent block and the time zone's `current_time`. The plugin asks the API only for the location, time zone, flag, currency and connection objects, and its response structs have no field for the rest, so those values are never read.
+Not synced, by design: the API's security fields, the connection type, the user agent block and the time zone's `current_time`. The plugin asks the API only for the location, time zone, flag, currency and connection objects. The connection object also carries `connection_type`; the plugin's response structs have no field for it, so it is discarded on decode and never stored or synced.
 
 The API key travels in the `X-API-Key` header only. It is never put in a URL, logged or included in an error message, and the `Spec` type prints a redacted key.
 
@@ -45,24 +56,16 @@ Needs Go 1.27 or newer.
 
 ```bash
 make test                  # go test -race ./...
-go build -o ipwho .        # plugin binary
+go build -o ipwho-integration-cloudquery .   # plugin binary
 make gen-docs              # regenerate docs/tables from the table definition
 ```
 
-Run it against the real API with a local build (the key stays in the environment):
+Run it against the real API with a local build (the key stays in the environment). [`test/config.yml`](test/config.yml) is a ready config that writes JSON files with the file destination:
 
-```yaml
-kind: source
-spec:
-  name: ipwho
-  path: ./ipwho
-  registry: local
-  version: v0.0.0
-  tables: ["*"]
-  destinations: [file]
-  spec:
-    ips: [76.102.11.203]
-    api_key: "${IPWHO_API_KEY}"
+```bash
+go build -o ipwho-integration-cloudquery .
+export IPWHO_API_KEY=...
+cloudquery sync test/config.yml
 ```
 
 ## Publishing to the CloudQuery Hub

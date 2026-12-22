@@ -1,4 +1,5 @@
 /ipwho-integration-cloudquery
+/ipwho
 /dist/
 *.test
 coverage.out

@@ -21,4 +21,4 @@ jobs:
           git diff --exit-code docs/tables
       - name: No secrets in the tree
         run: |
-          if git grep -nE 'sk\.[A-Za-z0-9_-]{16,}' -- ':!*_test.go' ; then echo "possible API key committed"; exit 1; fi
+          if git grep -nE 'sk\.[A-Za-z0-9_-]{16,}|X-API-Key: *[A-Za-z0-9_.-]{16,}' -- ':!go.sum' ; then echo "possible API key committed"; exit 1; fi

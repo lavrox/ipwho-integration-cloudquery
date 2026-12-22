@@ -2,7 +2,7 @@
 
 Location, time zone, currency and network data from the IPWho.org API, one row per IP address listed in the plugin spec.
 
-The primary key is `ip`. Every column except `ip` is NULL when IPWho.org has no value for the address (for example `region` and `city`).
+The primary key is `ip`. Every IPWho.org column except `ip` is NULL when the API has no value for the address (for example `region` and `city`). The `_cq_*` columns are added by CloudQuery.
 
 | Name | Type | Description |
 | --- | --- | --- |

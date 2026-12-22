@@ -19,7 +19,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-const testKey = "sk.table-test-key"
+const testKey = "dummy-table-test-key"
 
 func fixture(t *testing.T) []byte {
 	t.Helper()
@@ -149,7 +149,11 @@ func TestSyncSkipsUnknownAddressAndKeepsGoing(t *testing.T) {
 
 func TestSyncFailsOnInvalidKey(t *testing.T) {
 	var calls int32
-	_, err := syncRows(t, []string{"76.102.11.203", "1.1.1.1"}, func(w http.ResponseWriter, r *http.Request) {
+	var ips []string
+	for i := 1; i <= 40; i++ {
+		ips = append(ips, "198.51.100."+itoa(i))
+	}
+	_, err := syncRows(t, ips, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
 		w.WriteHeader(401)
 		_, _ = w.Write([]byte(`{"error":"invalid_api_key"}`))
@@ -159,6 +163,60 @@ func TestSyncFailsOnInvalidKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), testKey) {
 		t.Fatalf("error leaks the key: %v", err)
+	}
+	// the first 401 cancels the run: only the lookups already in flight (at most the
+	// concurrency) may have been sent, not all 40
+	if n := atomic.LoadInt32(&calls); n > 8 {
+		t.Fatalf("%d requests sent after a rejected key; the run should stop at once", n)
+	}
+}
+
+func TestOutageStopsAfterConsecutiveFailures(t *testing.T) {
+	var calls int32
+	var ips []string
+	for i := 1; i <= 60; i++ {
+		ips = append(ips, "198.51.100."+itoa(i))
+	}
+	_, err := syncRows(t, ips, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(503)
+	})
+	if err == nil || !strings.Contains(err.Error(), "in a row") {
+		t.Fatalf("want a stop-after-failures error, got %v", err)
+	}
+	if n := atomic.LoadInt32(&calls); n > 15 {
+		t.Fatalf("%d requests sent during an outage; expected the run to stop early", n)
+	}
+	if len(err.Error()) > 4000 {
+		t.Fatalf("error message is %d bytes; it should be capped", len(err.Error()))
+	}
+}
+
+func TestNon404PageIsAFailureNotNoData(t *testing.T) {
+	rows, err := syncRows(t, []string{"76.102.11.203"}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte("<html>gateway</html>"))
+	})
+	if err == nil || len(rows) != 0 {
+		t.Fatalf("a 404 page from a gateway must fail the sync; rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestRowKeyIsTheRequestedAddress(t *testing.T) {
+	var ips []string
+	for i := 1; i <= 25; i++ {
+		ips = append(ips, "198.51.100."+itoa(i))
+	}
+	rows, err := syncRows(t, ips, okHandler(t)) // the fake API echoes 76.102.11.203 every time
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, r := range rows {
+		seen[r["ip"].(string)] = true
+	}
+	if len(seen) != 25 {
+		t.Fatalf("distinct ip values = %d, want 25", len(seen))
 	}
 }
 

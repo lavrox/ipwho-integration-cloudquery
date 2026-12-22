@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const testKey = "sk.test-key-0123456789"
+const testKey = "dummy-test-key-0123456789"
 
 func fixture(t *testing.T) []byte {
 	t.Helper()
@@ -104,16 +104,19 @@ func TestDecodedStructHasNoSecurityFields(t *testing.T) {
 
 func TestLookupErrors(t *testing.T) {
 	cases := []struct {
-		name      string
-		status    int
-		body      string
-		wantKey   bool
-		wantNF    bool
-		wantInKey bool
+		name         string
+		status       int
+		body         string
+		wantInvalid  bool
+		wantRefused  bool
+		wantNotFound bool
 	}{
-		{"invalid key", 401, `{"error":"invalid_api_key"}`, false, false, true},
-		{"forbidden", 403, `{"success":false,"message":"forbidden"}`, false, false, true},
-		{"reserved range", 404, `{"success":false,"message":"Reserved range/Invalid IP address"}`, false, true, false},
+		{"invalid key", 401, `{"error":"invalid_api_key"}`, true, false, false},
+		{"forbidden json", 403, `{"success":false,"message":"forbidden"}`, false, true, false},
+		{"forbidden html from a CDN", 403, `<html>blocked</html>`, false, true, false},
+		{"reserved range", 404, `{"success":false,"message":"Reserved range/Invalid IP address"}`, false, false, true},
+		{"404 html from a gateway is not 'no data'", 404, `<html>not found</html>`, false, false, false},
+		{"404 empty body is not 'no data'", 404, ``, false, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,13 +131,83 @@ func TestLookupErrors(t *testing.T) {
 			if !errors.As(err, &apiErr) || apiErr.Status != tc.status {
 				t.Fatalf("err = %v", err)
 			}
-			if apiErr.IsInvalidKey() != tc.wantInKey || apiErr.IsNotFound() != tc.wantNF {
+			if apiErr.IsInvalidKey() != tc.wantInvalid || apiErr.IsAccessRefused() != tc.wantRefused || apiErr.IsNotFound() != tc.wantNotFound {
 				t.Fatalf("classification wrong for %v", apiErr)
 			}
 			if calls != 1 {
 				t.Fatalf("a %d must not be retried; calls = %d", tc.status, calls)
 			}
 		})
+	}
+}
+
+// Go strips Authorization on a cross-host redirect but keeps custom headers, so the
+// client must not follow redirects at all.
+func TestRedirectIsNeverFollowed(t *testing.T) {
+	var otherCalls int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&otherCalls, 1)
+		if r.Header.Get("X-API-Key") != "" {
+			t.Error("the key reached another host")
+		}
+	}))
+	defer other.Close()
+	for name, mk := range map[string]func(base string) *Client{
+		"default client": func(base string) *Client {
+			c, _ := NewClient(testKey, WithBaseURL(base))
+			return c
+		},
+		"caller-supplied client": func(base string) *Client {
+			c, _ := NewClient(testKey, WithBaseURL(base), WithHTTPClient(&http.Client{}))
+			return c
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL+"/ip/1.1.1.1", http.StatusFound)
+			}))
+			defer first.Close()
+			_, err := mk(first.URL).Lookup(context.Background(), "1.1.1.1")
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusFound {
+				t.Fatalf("want an APIError for the 302, got %v", err)
+			}
+			if atomic.LoadInt32(&otherCalls) != 0 {
+				t.Fatal("the redirect target was called")
+			}
+		})
+	}
+}
+
+func TestNullOrMissingObjectsDecode(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"data":{"ip":"1.1.1.1","geoLocation":null,"connection":{"asn_number":13335,"asn_org":"Cloudflare, Inc.","domain":null}}}`))
+	})
+	l, err := c.Lookup(context.Background(), "1.1.1.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.GeoLocation.Country != nil || l.Timezone.Name != nil || l.Connection.Domain != nil || *l.Connection.ASNNumber != 13335 {
+		t.Fatalf("unexpected lookup: %+v", l)
+	}
+}
+
+func TestIPv6PathAndStringRedaction(t *testing.T) {
+	var path string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write(fixture(t))
+	})
+	if _, err := c.Lookup(context.Background(), "2606:4700:4700::1111"); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/ip/2606:4700:4700::1111" {
+		t.Fatalf("path = %q", path)
+	}
+	for _, out := range []string{c.String(), c.GoString()} {
+		if strings.Contains(out, testKey) {
+			t.Fatalf("client prints the key: %s", out)
+		}
 	}
 }
 
@@ -190,13 +263,31 @@ func TestRetriesGiveUp(t *testing.T) {
 	}
 }
 
-func TestBackoffIsCapped(t *testing.T) {
-	if d := backoff(10, nil); d != 30*time.Second {
-		t.Fatalf("backoff = %v", d)
+func TestBackoffIsCappedAndJittered(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		if d := backoff(10, nil); d < maxWait || d > maxWait+maxWait/4 {
+			t.Fatalf("backoff = %v", d)
+		}
 	}
-	err := &retryAfterError{APIError: &APIError{Status: 429}, after: time.Hour}
-	if d := backoff(1, err); d != 30*time.Second {
-		t.Fatalf("retry-after not capped: %v", d)
+	if d := backoff(1, nil); d < time.Second || d > 1250*time.Millisecond {
+		t.Fatalf("first backoff = %v", d)
+	}
+}
+
+// When the server asks for a longer pause than the client will wait, the client
+// gives up at once instead of retrying early.
+func TestLongRetryAfterGivesUpWithoutRetrying(t *testing.T) {
+	var calls int32
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`{"success":false,"message":"quota"}`))
+	})
+	_, err := c.Lookup(context.Background(), "1.1.1.1")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 429 || calls != 1 {
+		t.Fatalf("err=%v calls=%d", err, calls)
 	}
 }
 

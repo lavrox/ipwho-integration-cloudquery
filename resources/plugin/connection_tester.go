@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,9 @@ const (
 func connectionTester(newClient func(key string) (*ipwho.Client, error)) plugin.ConnectionTester {
 	return func(ctx context.Context, _ zerolog.Logger, specBytes []byte) error {
 		var s client.Spec
-		if err := json.Unmarshal(specBytes, &s); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(specBytes))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&s); err != nil {
 			return plugin.NewTestConnError(codeInvalidSpec, fmt.Errorf("failed to unmarshal spec: %w", err))
 		}
 		s.SetDefaults()
@@ -35,10 +38,16 @@ func connectionTester(newClient func(key string) (*ipwho.Client, error)) plugin.
 		// one real lookup of the first listed address proves key, network and address
 		if _, err := c.Lookup(ctx, s.IPs[0]); err != nil {
 			var apiErr *ipwho.APIError
-			if errors.As(err, &apiErr) && apiErr.IsInvalidKey() {
+			switch {
+			case errors.As(err, &apiErr) && apiErr.IsNotFound():
+				// the API answered and accepted the key; it just has no data for this
+				// address (the same case a sync skips with a warning), so this passes
+				return nil
+			case errors.As(err, &apiErr) && apiErr.IsInvalidKey():
 				return plugin.NewTestConnError(codeInvalidCredentials, err)
+			default:
+				return plugin.NewTestConnError(codeConnectionFailed, err)
 			}
-			return plugin.NewTestConnError(codeConnectionFailed, err)
 		}
 		return nil
 	}

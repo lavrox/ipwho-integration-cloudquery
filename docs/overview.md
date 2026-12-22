@@ -19,6 +19,8 @@ An IPWho.org API key. Create one at [ipwho.org](https://www.ipwho.org/signup) an
 
 ## Configuration
 
+A sync needs a source and a destination. This example loads two addresses into PostgreSQL (the destination block is trimmed to its essentials; see the [PostgreSQL destination](https://www.cloudquery.io/hub/plugins/destination/cloudquery/postgresql) for its options):
+
 ```yaml
 kind: source
 spec:
@@ -33,6 +35,15 @@ spec:
       - 76.102.11.203
       - 2606:4700:4700::1111
     api_key: "${IPWHO_API_KEY}"
+---
+kind: destination
+spec:
+  name: postgresql
+  path: cloudquery/postgresql
+  registry: cloudquery
+  version: "VERSION_FROM_THE_HUB"
+  spec:
+    connection_string: "${POSTGRESQL_CONNECTION_STRING}"
 ```
 
 Run it with the key in the environment:
@@ -46,13 +57,16 @@ cloudquery sync config.yml
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `ips` | list of strings, required | IPv4 or IPv6 addresses to look up. Duplicates are removed. CIDR ranges and IPv6 zones are not accepted. |
+| `ips` | list of strings, required | IPv4 or IPv6 addresses to look up. Duplicates are removed and IPv6 is written in its canonical form. CIDR ranges and IPv6 zones are not accepted. |
 | `api_key` | string | Your IPWho.org API key. Write `"${IPWHO_API_KEY}"` so the CLI reads it from the environment. If left out, the plugin reads the `IPWHO_API_KEY` environment variable. |
 | `concurrency` | integer, default `4` (1 to 50) | Lookups in flight at once. |
 
+Other keys in the source `spec` are rejected.
+
 ### Behaviour worth knowing
 
-- One API request is made per address on each sync.
+- One API request is made per address on each sync. The `ip` column holds the address as written in `ips` (canonical form).
 - Reserved and private addresses (for example `10.0.0.1`) are not known to the API. The plugin logs a warning for them and carries on.
-- A rejected API key stops the sync with an error. A failed lookup of a single address (after retries on rate limits and server errors) is reported at the end of the sync, and the other addresses still load.
-- With destinations that cannot delete rows, set `write_mode: append` on the source. The table's primary key is `ip`, so overwrite destinations such as PostgreSQL update the row on the next sync.
+- Rate-limit (429) and server (5xx) answers are retried a few times with a pause between attempts. If the API asks for a pause longer than 30 seconds, the lookup fails instead of retrying early.
+- A rejected API key (401) or a refused request (403) stops the sync with an error. Any other failed lookup is reported when the sync ends, and the remaining addresses are still looked up, until five lookups in a row fail; then the sync stops.
+- By default CloudQuery writes in `overwrite-delete-stale` mode, so rows for addresses you remove from `ips` are deleted on the next sync. Destinations that cannot delete rows (for example the file destination) need `write_mode: append` in the destination block. The table's primary key is `ip`, so destinations such as PostgreSQL update a row in place on the next sync.

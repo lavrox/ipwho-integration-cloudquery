@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/cloudquery/plugin-sdk/v4/schema"
@@ -125,15 +126,24 @@ func IPsTable() *schema.Table {
 	}
 }
 
-// fetchIPs looks every listed address up. An address the API does not know (HTTP
-// 404) is skipped with a warning. A rejected key stops the whole run. Any other
-// failure is recorded, the remaining addresses still run, and the sync ends with
-// an error listing the failures.
+// maxConsecutiveFailures stops a run when this many lookups in a row fail for a
+// reason that is not about one address (rate limit, server error, network). It
+// avoids retrying thousands of addresses against a spent quota or an outage.
+const maxConsecutiveFailures = 5
+
+// fetchIPs looks every listed address up. An address the API does not know (a
+// documented HTTP 404) is skipped with a warning. A rejected key (401) or a
+// refused request (403) stops the whole run. Any other failure is recorded and
+// the remaining addresses still run, until several fail in a row; then the run
+// stops. The sync ends with an error listing the failures.
 func fetchIPs(ctx context.Context, meta schema.ClientMeta, _ *schema.Resource, res chan<- any) error {
 	c := meta.(*client.Client)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var g errgroup.Group
+	var (
+		g           errgroup.Group
+		consecutive atomic.Int32
+	)
 	g.SetLimit(c.Spec.Concurrency)
 	for _, ip := range c.Spec.IPs {
 		ip := ip
@@ -146,8 +156,9 @@ func fetchIPs(ctx context.Context, meta schema.ClientMeta, _ *schema.Resource, r
 				var apiErr *ipwho.APIError
 				switch {
 				case errors.As(err, &apiErr) && apiErr.IsNotFound():
+					consecutive.Store(0)
 					c.Logger.Warn().Str("ip", ip).Str("reason", apiErr.Message).Msg("IPWho.org has no data for this address; skipping")
-				case errors.As(err, &apiErr) && apiErr.IsInvalidKey():
+				case errors.As(err, &apiErr) && (apiErr.IsInvalidKey() || apiErr.IsAccessRefused()):
 					c.RecordError(fmt.Errorf("lookup of %s: %w", ip, err))
 					cancel() // every other lookup would fail the same way
 				case ctx.Err() != nil:
@@ -155,12 +166,16 @@ func fetchIPs(ctx context.Context, meta schema.ClientMeta, _ *schema.Resource, r
 				default:
 					c.Logger.Error().Err(err).Str("ip", ip).Msg("lookup failed")
 					c.RecordError(fmt.Errorf("lookup of %s: %w", ip, err))
+					if consecutive.Add(1) >= maxConsecutiveFailures {
+						c.RecordError(fmt.Errorf("stopping after %d failed lookups in a row", maxConsecutiveFailures))
+						cancel()
+					}
 				}
 				return nil
 			}
-			if l.IP == "" {
-				l.IP = ip
-			}
+			consecutive.Store(0)
+			// the key of the row is the canonical address from the spec, not the API's spelling of it
+			l.IP = ip
 			select {
 			case res <- l:
 			case <-ctx.Done():
@@ -169,5 +184,16 @@ func fetchIPs(ctx context.Context, meta schema.ClientMeta, _ *schema.Resource, r
 		})
 	}
 	_ = g.Wait()
-	return errors.Join(c.Errors()...)
+	return joinErrors(c.Errors())
+}
+
+// joinErrors keeps the first few errors and a count so a long outage does not
+// produce a huge error message.
+func joinErrors(errs []error) error {
+	const keep = 10
+	if len(errs) > keep {
+		extra := fmt.Errorf("… and %d more", len(errs)-keep)
+		errs = append(append([]error(nil), errs[:keep]...), extra)
+	}
+	return errors.Join(errs...)
 }

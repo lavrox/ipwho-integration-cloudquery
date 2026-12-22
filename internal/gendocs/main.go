@@ -23,7 +23,7 @@ func main() {
 	}
 	for _, t := range plugin.GetTables() {
 		var b strings.Builder
-		fmt.Fprintf(&b, "# Table: %s\n\n%s\n\nThe primary key is `ip`. Every column except `ip` is NULL when IPWho.org has no value for the address (for example `region` and `city`).\n\n", t.Name, t.Description)
+		fmt.Fprintf(&b, "# Table: %s\n\n%s\n\nThe primary key is `ip`. Every IPWho.org column except `ip` is NULL when the API has no value for the address (for example `region` and `city`). The `_cq_*` columns are added by CloudQuery.\n\n", t.Name, t.Description)
 		b.WriteString("| Name | Type | Description |\n| --- | --- | --- |\n")
 		for _, c := range t.Columns {
 			name := "`" + c.Name + "`"

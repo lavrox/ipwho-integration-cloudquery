@@ -2,7 +2,7 @@
 //
 // It decodes only location, timezone, flag, currency and network fields. The
 // response's security block, connection_type and userAgent block are not part of
-// the structs below, so they are never read, stored or synced.
+// the structs below, so they are discarded on decode and never stored or synced.
 package ipwho
 
 import (
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -88,22 +89,29 @@ type Connection struct {
 type APIError struct {
 	Status  int
 	Message string
+	// documented is true when the body was the API's own JSON error shape
+	// ({"success":false,"message":"…"} or {"error":"…"}), not a page from a CDN or gateway.
+	documented bool
 }
 
 func (e *APIError) Error() string {
 	if e.Message == "" {
-		return fmt.Sprintf("ipwho API returned HTTP %d", e.Status)
+		return fmt.Sprintf("IPWho.org API returned HTTP %d", e.Status)
 	}
-	return fmt.Sprintf("ipwho API returned HTTP %d: %s", e.Status, e.Message)
+	return fmt.Sprintf("IPWho.org API returned HTTP %d: %s", e.Status, e.Message)
 }
 
-// IsInvalidKey reports a rejected or missing API key (HTTP 401 or 403).
-func (e *APIError) IsInvalidKey() bool {
-	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
-}
+// IsInvalidKey reports a rejected or missing API key (HTTP 401).
+func (e *APIError) IsInvalidKey() bool { return e.Status == http.StatusUnauthorized }
 
-// IsNotFound reports an address the API cannot look up (HTTP 404, e.g. a reserved or private range).
-func (e *APIError) IsNotFound() bool { return e.Status == http.StatusNotFound }
+// IsAccessRefused reports HTTP 403. The API answers a bad key with 401, so a 403
+// more likely comes from a CDN or network rule than from the key.
+func (e *APIError) IsAccessRefused() bool { return e.Status == http.StatusForbidden }
+
+// IsNotFound reports an address the API cannot look up (for example a reserved
+// or private range): HTTP 404 with the API's own JSON error body. A 404 without
+// that body (a gateway or CDN page) is not "no data" and counts as a failure.
+func (e *APIError) IsNotFound() bool { return e.Status == http.StatusNotFound && e.documented }
 
 type Client struct {
 	baseURL    string
@@ -116,10 +124,19 @@ type Client struct {
 
 type Option func(*Client)
 
-func WithBaseURL(u string) Option          { return func(c *Client) { c.baseURL = strings.TrimRight(u, "/") } }
-func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.httpClient = h } }
-func WithUserAgent(ua string) Option       { return func(c *Client) { c.userAgent = ua } }
-func WithMaxRetries(n int) Option          { return func(c *Client) { c.maxRetries = n } }
+func WithBaseURL(u string) Option { return func(c *Client) { c.baseURL = strings.TrimRight(u, "/") } }
+
+// WithHTTPClient supplies the transport. The client is copied and redirects are
+// switched off, because Go forwards X-API-Key to the redirect target.
+func WithHTTPClient(h *http.Client) Option {
+	return func(c *Client) {
+		hc := *h
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		c.httpClient = &hc
+	}
+}
+func WithUserAgent(ua string) Option { return func(c *Client) { c.userAgent = ua } }
+func WithMaxRetries(n int) Option    { return func(c *Client) { c.maxRetries = n } }
 func withSleep(f func(context.Context, time.Duration) error) Option {
 	return func(c *Client) { c.sleep = f }
 }
@@ -127,13 +144,18 @@ func withSleep(f func(context.Context, time.Duration) error) Option {
 func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
-		return nil, errors.New("an IPWho API key is required")
+		return nil, errors.New("an IPWho.org API key is required")
 	}
 	c := &Client{
-		baseURL:    DefaultBaseURL,
-		apiKey:     apiKey,
-		userAgent:  "ipwho-integration-cloudquery",
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		baseURL:   DefaultBaseURL,
+		apiKey:    apiKey,
+		userAgent: "ipwho-integration-cloudquery",
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+			// Go drops Authorization on a cross-host redirect but not X-API-Key, so
+			// never follow redirects: a 3xx becomes an error instead of sending the key elsewhere.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		maxRetries: 3,
 		sleep:      sleepCtx,
 	}
@@ -161,7 +183,11 @@ func (c *Client) Lookup(ctx context.Context, ip string) (*Lookup, error) {
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		if attempt > 0 {
-			if err := c.sleep(ctx, backoff(attempt, lastErr)); err != nil {
+			wait := backoff(attempt, lastErr)
+			if wait > maxWait {
+				return nil, lastErr // the server asked for a longer pause than we will wait
+			}
+			if err := c.sleep(ctx, wait); err != nil {
 				return nil, err
 			}
 		}
@@ -184,19 +210,21 @@ type retryAfterError struct {
 
 func (e *retryAfterError) Unwrap() error { return e.APIError }
 
+// maxWait is the longest the client waits between two attempts. When the server
+// asks for a longer Retry-After the client gives up instead of retrying early.
+const maxWait = 30 * time.Second
+
 func backoff(attempt int, err error) time.Duration {
 	var ra *retryAfterError
 	if errors.As(err, &ra) && ra.after > 0 {
-		if ra.after > 30*time.Second {
-			return 30 * time.Second
-		}
 		return ra.after
 	}
 	d := time.Second << (attempt - 1)
-	if d > 30*time.Second {
-		d = 30 * time.Second
+	if d > maxWait {
+		d = maxWait
 	}
-	return d
+	// up to 25 % jitter so parallel lookups do not retry in lockstep
+	return d + time.Duration(rand.Int63n(int64(d/4)+1))
 }
 
 func (c *Client) do(ctx context.Context, u string) (res *Lookup, retry bool, err error) {
@@ -223,7 +251,8 @@ func (c *Client) do(ctx context.Context, u string) (res *Lookup, retry bool, err
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		apiErr := &APIError{Status: resp.StatusCode, Message: c.errorMessage(body)}
+		msg, documented := c.errorMessage(body)
+		apiErr := &APIError{Status: resp.StatusCode, Message: msg, documented: documented}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			ra := &retryAfterError{APIError: apiErr}
 			if s, perr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); perr == nil && s > 0 {
@@ -243,25 +272,34 @@ func (c *Client) do(ctx context.Context, u string) (res *Lookup, retry bool, err
 		return nil, false, fmt.Errorf("decoding response: %w", err)
 	}
 	if !env.Success || env.Data == nil {
-		return nil, false, &APIError{Status: resp.StatusCode, Message: c.scrub(env.Message)}
+		return nil, false, fmt.Errorf("IPWho.org API reported failure: %s", c.scrub(env.Message))
 	}
 	return env.Data, false, nil
 }
 
-// errorMessage pulls a short message out of an error body. The API uses
-// {"success":false,"message":"…"} and {"error":"invalid_api_key"}.
-func (c *Client) errorMessage(body []byte) string {
+// errorMessage pulls a short message out of an error body and reports whether the
+// body was the API's own JSON error shape. The API uses
+// {"success":false,"message":"…"} and {"error":"…"}.
+func (c *Client) errorMessage(body []byte) (string, bool) {
 	var e struct {
+		Success *bool  `json:"success"`
 		Message string `json:"message"`
 		Error   string `json:"error"`
 	}
-	_ = json.Unmarshal(body, &e)
+	if json.Unmarshal(body, &e) != nil {
+		return "", false
+	}
 	m := e.Message
 	if m == "" {
 		m = e.Error
 	}
-	return c.scrub(m)
+	documented := m != "" && (e.Success != nil && !*e.Success || e.Error != "")
+	return c.scrub(m), documented
 }
+
+// String and GoString keep the API key out of anything that prints the client.
+func (c *Client) String() string   { return "ipwho.Client{apiKey: ***}" }
+func (c *Client) GoString() string { return c.String() }
 
 func (c *Client) scrub(s string) string {
 	s = strings.ReplaceAll(s, c.apiKey, "***")
