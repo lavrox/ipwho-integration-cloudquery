@@ -4,7 +4,7 @@ Typical uses: add a country, city and network owner to the public IPs you alread
 
 ## What is synced
 
-One table, [`ipwho_ips`](tables/ipwho_ips.md), with one row per address:
+One table, `ipwho_ips`, with one row per address:
 
 - Location: continent, country, region, city, postal code, latitude, longitude, accuracy radius, capital, dialling code and whether the country is in the EU. Region and city can be empty for some addresses.
 - Time zone: IANA name, abbreviation, UTC offset and daylight saving flag.
