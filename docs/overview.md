@@ -65,8 +65,8 @@ Other keys in the source `spec` are rejected.
 
 ### Behaviour worth knowing
 
-- One API request is made per address on each sync. The `ip` column holds the address as written in `ips` (canonical form).
+- One API request is made per address on each sync, plus any retries. The `ip` column holds the address as written in `ips` (canonical form).
 - Reserved and private addresses (for example `10.0.0.1`) are not known to the API. The plugin logs a warning for them and carries on.
-- Rate-limit (429) and server (5xx) answers are retried a few times with a pause between attempts. If the API asks for a pause longer than 30 seconds, the lookup fails instead of retrying early.
+- Rate-limit (429) and server (5xx) answers are retried a few times with a pause between attempts. If the API asks for a pause longer than 30 seconds (in `Retry-After`, as seconds or a date), the lookup fails instead of retrying early.
 - A rejected API key (401) or a refused request (403) stops the sync with an error. Any other failed lookup is reported when the sync ends, and the remaining addresses are still looked up, until five lookups in a row fail; then the sync stops.
 - By default CloudQuery writes in `overwrite-delete-stale` mode, so rows for addresses you remove from `ips` are deleted on the next sync. Destinations that cannot delete rows (for example the file destination) need `write_mode: append` in the destination block. The table's primary key is `ip`, so destinations such as PostgreSQL update a row in place on the next sync.

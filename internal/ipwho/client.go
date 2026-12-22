@@ -89,8 +89,8 @@ type Connection struct {
 type APIError struct {
 	Status  int
 	Message string
-	// documented is true when the body was the API's own JSON error shape
-	// ({"success":false,"message":"…"} or {"error":"…"}), not a page from a CDN or gateway.
+	// documented is true when the body was the API's own JSON failure shape
+	// ({"success":false,"message":"…"}), not a page or JSON from a CDN or gateway.
 	documented bool
 }
 
@@ -208,6 +208,26 @@ type retryAfterError struct {
 	after time.Duration
 }
 
+// parseRetryAfter reads both forms of the header: seconds, or an HTTP date.
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs > 0 {
+			return time.Duration(secs) * time.Second
+		}
+		return 0
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
 func (e *retryAfterError) Unwrap() error { return e.APIError }
 
 // maxWait is the longest the client waits between two attempts. When the server
@@ -223,8 +243,12 @@ func backoff(attempt int, err error) time.Duration {
 	if d > maxWait {
 		d = maxWait
 	}
-	// up to 25 % jitter so parallel lookups do not retry in lockstep
-	return d + time.Duration(rand.Int63n(int64(d/4)+1))
+	// up to 25 % jitter so parallel lookups do not retry in lockstep, never above maxWait
+	d += time.Duration(rand.Int63n(int64(d/4) + 1))
+	if d > maxWait {
+		d = maxWait
+	}
+	return d
 }
 
 func (c *Client) do(ctx context.Context, u string) (res *Lookup, retry bool, err error) {
@@ -255,9 +279,7 @@ func (c *Client) do(ctx context.Context, u string) (res *Lookup, retry bool, err
 		apiErr := &APIError{Status: resp.StatusCode, Message: msg, documented: documented}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			ra := &retryAfterError{APIError: apiErr}
-			if s, perr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); perr == nil && s > 0 {
-				ra.after = time.Duration(s) * time.Second
-			}
+			ra.after = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 			return nil, true, ra
 		}
 		return nil, false, apiErr
@@ -293,7 +315,9 @@ func (c *Client) errorMessage(body []byte) (string, bool) {
 	if m == "" {
 		m = e.Error
 	}
-	documented := m != "" && (e.Success != nil && !*e.Success || e.Error != "")
+	// only the API's own failure shape counts: success present and false, with a message.
+	// ({"error":"…"} is the 401 shape; frameworks and gateways also answer unknown routes with it.)
+	documented := m != "" && e.Success != nil && !*e.Success
 	return c.scrub(m), documented
 }
 

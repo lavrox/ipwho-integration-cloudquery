@@ -117,6 +117,7 @@ func TestLookupErrors(t *testing.T) {
 		{"reserved range", 404, `{"success":false,"message":"Reserved range/Invalid IP address"}`, false, false, true},
 		{"404 html from a gateway is not 'no data'", 404, `<html>not found</html>`, false, false, false},
 		{"404 empty body is not 'no data'", 404, ``, false, false, false},
+		{"404 generic JSON from a framework is not 'no data'", 404, `{"statusCode":404,"error":"Not Found","message":"Route not found"}`, false, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,13 +265,30 @@ func TestRetriesGiveUp(t *testing.T) {
 }
 
 func TestBackoffIsCappedAndJittered(t *testing.T) {
-	for i := 0; i < 50; i++ {
-		if d := backoff(10, nil); d < maxWait || d > maxWait+maxWait/4 {
-			t.Fatalf("backoff = %v", d)
+	for i := 0; i < 200; i++ {
+		if d := backoff(10, nil); d > maxWait || d < maxWait*3/4 {
+			t.Fatalf("backoff = %v, want between %v and %v", d, maxWait*3/4, maxWait)
 		}
 	}
 	if d := backoff(1, nil); d < time.Second || d > 1250*time.Millisecond {
 		t.Fatalf("first backoff = %v", d)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	for in, want := range map[string]time.Duration{
+		"":                              0,
+		"  7 ":                          7 * time.Second,
+		"0":                             0,
+		"-3":                            0,
+		"soon":                          0,
+		"Tue, 22 Dec 2026 10:00:20 GMT": 20 * time.Second,
+		"Tue, 22 Dec 2026 09:00:00 GMT": 0,
+	} {
+		if got := parseRetryAfter(in, now); got != want {
+			t.Errorf("parseRetryAfter(%q) = %v, want %v", in, got, want)
+		}
 	}
 }
 

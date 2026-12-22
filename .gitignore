@@ -4,3 +4,5 @@
 *.test
 coverage.out
 .env
+/ipwho_ips/
+/out/

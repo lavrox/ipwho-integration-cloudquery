@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,13 +32,18 @@ func fixture(t *testing.T) []byte {
 // sync runs the table against a fake API and returns the rows as column->value maps.
 func syncRows(t *testing.T, ips []string, h http.HandlerFunc) ([]map[string]any, error) {
 	t.Helper()
+	return syncRowsC(t, ips, 0, h)
+}
+
+func syncRowsC(t *testing.T, ips []string, concurrency int, h http.HandlerFunc) ([]map[string]any, error) {
+	t.Helper()
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 	api, err := ipwho.NewClient(testKey, ipwho.WithBaseURL(ts.URL), ipwho.WithMaxRetries(0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := client.Spec{IPs: ips, APIKey: testKey}
+	spec := client.Spec{IPs: ips, APIKey: testKey, Concurrency: concurrency}
 	spec.SetDefaults()
 	if err := spec.Validate(); err != nil {
 		t.Fatal(err)
@@ -52,7 +56,7 @@ func syncRows(t *testing.T, ips []string, h http.HandlerFunc) ([]map[string]any,
 	cl := client.New(l, spec, api)
 	msgs, err := sched.SyncAll(context.Background(), cl, tables)
 	if err == nil {
-		err = errors.Join(cl.Errors()...)
+		err = cl.Err()
 	}
 	var rows []map[string]any
 	for _, m := range msgs {
@@ -202,6 +206,16 @@ func TestNon404PageIsAFailureNotNoData(t *testing.T) {
 	}
 }
 
+func TestGenericJSON404IsAFailureNotNoData(t *testing.T) {
+	rows, err := syncRows(t, []string{"76.102.11.203"}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"statusCode":404,"error":"Not Found","message":"Route not found"}`))
+	})
+	if err == nil || len(rows) != 0 {
+		t.Fatalf("a generic JSON 404 must fail the sync; rows=%d err=%v", len(rows), err)
+	}
+}
+
 func TestRowKeyIsTheRequestedAddress(t *testing.T) {
 	var ips []string
 	for i := 1; i <= 25; i++ {
@@ -255,5 +269,56 @@ func TestOneFailedLookupKeepsOthersAndReportsError(t *testing.T) {
 	}
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want the one good row", len(rows))
+	}
+}
+
+// Scattered failures separated by successes must not trip the "failed in a row" stop.
+func TestSuccessResetsTheFailureCounter(t *testing.T) {
+	var ips []string
+	for i := 1; i <= 24; i++ {
+		ips = append(ips, "198.51.100."+itoa(i))
+	}
+	var calls int32
+	rows, err := syncRowsC(t, ips, 1, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n%3 == 0 { // 8 failures, never two in a row
+			w.WriteHeader(503)
+			return
+		}
+		okHandler(t)(w, r)
+	})
+	if got := atomic.LoadInt32(&calls); got != 24 {
+		t.Fatalf("%d requests sent, want all 24 (the run stopped early)", got)
+	}
+	if len(rows) != 16 {
+		t.Fatalf("rows = %d, want 16", len(rows))
+	}
+	if err == nil || strings.Contains(err.Error(), "in a row") {
+		t.Fatalf("want a failure error without an early stop, got %v", err)
+	}
+}
+
+func TestFinalErrorListsAtMostTenFailures(t *testing.T) {
+	var ips []string
+	for i := 1; i <= 60; i++ {
+		ips = append(ips, "198.51.100."+itoa(i))
+	}
+	var calls int32
+	// alternate failure and success so the early stop never fires: 30 failures
+	_, err := syncRowsC(t, ips, 1, func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1)%2 == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		okHandler(t)(w, r)
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if n := strings.Count(err.Error(), "lookup of"); n != 10 {
+		t.Fatalf("error lists %d failures, want 10", n)
+	}
+	if !strings.Contains(err.Error(), "and 20 more") {
+		t.Fatalf("error does not give the remaining count: %v", err)
 	}
 }

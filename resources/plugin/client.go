@@ -5,7 +5,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/cloudquery/plugin-sdk/v4/message"
@@ -51,8 +50,8 @@ func (c *Client) Sync(ctx context.Context, options plugin.SyncOptions, res chan<
 		return fmt.Errorf("failed to sync: %w", err)
 	}
 	// the scheduler only logs resolver errors; surface failed lookups here so the run exits with an error
-	if errs := schedulerClient.Errors(); len(errs) > 0 {
-		return fmt.Errorf("sync finished with %d failed lookup(s): %w", len(errs), errors.Join(errs...))
+	if err := schedulerClient.Err(); err != nil {
+		return fmt.Errorf("sync finished with %d failed lookup(s): %w", schedulerClient.FailedCount(), err)
 	}
 	return nil
 }

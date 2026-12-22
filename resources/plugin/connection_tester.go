@@ -40,8 +40,10 @@ func connectionTester(newClient func(key string) (*ipwho.Client, error)) plugin.
 			var apiErr *ipwho.APIError
 			switch {
 			case errors.As(err, &apiErr) && apiErr.IsNotFound():
-				// the API answered and accepted the key; it just has no data for this
-				// address (the same case a sync skips with a warning), so this passes
+				// the API checks the key before the address (a bad key with a reserved
+				// address answers 401, checked 22 Dec 2026), so a documented 404 means the
+				// key was accepted and there is just no data for this address. A sync skips
+				// such an address with a warning, so the test passes too.
 				return nil
 			case errors.As(err, &apiErr) && apiErr.IsInvalidKey():
 				return plugin.NewTestConnError(codeInvalidCredentials, err)

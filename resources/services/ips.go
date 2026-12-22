@@ -126,9 +126,10 @@ func IPsTable() *schema.Table {
 	}
 }
 
-// maxConsecutiveFailures stops a run when this many lookups in a row fail for a
-// reason that is not about one address (rate limit, server error, network). It
-// avoids retrying thousands of addresses against a spent quota or an outage.
+// maxConsecutiveFailures stops a run when this many lookups in a row fail, other
+// than with a documented "no data" answer (rate limit, server error, network,
+// undecodable reply). It avoids retrying thousands of addresses against a spent
+// quota or an outage.
 const maxConsecutiveFailures = 5
 
 // fetchIPs looks every listed address up. An address the API does not know (a
@@ -159,15 +160,15 @@ func fetchIPs(ctx context.Context, meta schema.ClientMeta, _ *schema.Resource, r
 					consecutive.Store(0)
 					c.Logger.Warn().Str("ip", ip).Str("reason", apiErr.Message).Msg("IPWho.org has no data for this address; skipping")
 				case errors.As(err, &apiErr) && (apiErr.IsInvalidKey() || apiErr.IsAccessRefused()):
-					c.RecordError(fmt.Errorf("lookup of %s: %w", ip, err))
+					c.RecordFailure(fmt.Errorf("lookup of %s: %w", ip, err))
 					cancel() // every other lookup would fail the same way
 				case ctx.Err() != nil:
 					// stopped by the cancel above or by the caller
 				default:
 					c.Logger.Error().Err(err).Str("ip", ip).Msg("lookup failed")
-					c.RecordError(fmt.Errorf("lookup of %s: %w", ip, err))
-					if consecutive.Add(1) >= maxConsecutiveFailures {
-						c.RecordError(fmt.Errorf("stopping after %d failed lookups in a row", maxConsecutiveFailures))
+					c.RecordFailure(fmt.Errorf("lookup of %s: %w", ip, err))
+					if consecutive.Add(1) == maxConsecutiveFailures {
+						c.SetStopReason(fmt.Sprintf("stopped after %d failed lookups in a row", maxConsecutiveFailures))
 						cancel()
 					}
 				}
@@ -184,16 +185,5 @@ func fetchIPs(ctx context.Context, meta schema.ClientMeta, _ *schema.Resource, r
 		})
 	}
 	_ = g.Wait()
-	return joinErrors(c.Errors())
-}
-
-// joinErrors keeps the first few errors and a count so a long outage does not
-// produce a huge error message.
-func joinErrors(errs []error) error {
-	const keep = 10
-	if len(errs) > keep {
-		extra := fmt.Errorf("… and %d more", len(errs)-keep)
-		errs = append(append([]error(nil), errs[:keep]...), extra)
-	}
-	return errors.Join(errs...)
+	return c.Err()
 }
